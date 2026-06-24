@@ -1,3 +1,5 @@
+package monitoring;
+
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
@@ -17,7 +19,7 @@ public class MonitorUI_Template extends JFrame {
     // weil das Signal genau wie ein normales Reading durch dieselbe Queue läuft.
     private static final Messwert POISON_PILL = new Messwert(Instant.EPOCH, 0, "__STOP__");
 
-    private final DefaultTableModel tblMesswerte = new DefaultTableModel(
+    private final DefaultTableModel modMesswerte = new DefaultTableModel(
             new String[]{"Zeitstempel", "Wert", "Typ"}, 0) {
         @Override
         public boolean isCellEditable(int r, int c) {
@@ -82,7 +84,7 @@ public class MonitorUI_Template extends JFrame {
     }
 
     private JScrollPane buildDataTab() {
-        JTable table = new JTable(tblMesswerte);
+        JTable table = new JTable(modMesswerte);
         table.setAutoCreateRowSorter(true);
         return new JScrollPane(table);
     }
@@ -136,7 +138,7 @@ public class MonitorUI_Template extends JFrame {
     }
 
     private void startStreaming(File[] files) {
-        tblMesswerte.setRowCount(0);
+        modMesswerte.setRowCount(0);
         modAlertList.clear();
         statistikTypen.clear();
         queue = new ArrayBlockingQueue<>(100);
@@ -144,10 +146,44 @@ public class MonitorUI_Template extends JFrame {
         btnLoad.setEnabled(false);
         btnStop.setEnabled(true);
         lblStatus.setText("Läuft …");
+
+        producerThread = new Thread(() -> {
+            try {
+                for (File file : files) {
+                    CSVReader.einlesenInQueue(file, queue, 800);
+                }
+            } catch (InterruptedException ie) {
+                //Stop wurde gedrückt
+            } catch (Exception ex){
+                SwingUtilities.invokeLater(()->{lblStatus.setText(ex.getMessage());});
+            } finally {
+                try {
+                    queue.put(POISON_PILL);
+                } catch (InterruptedException e){}
+            }
+        });
+        producerThread.start();
+
+        //3 Consumer
+        consumerThread = new Thread(() -> {
+            while (true) {
+                Messwert messwert;
+                try{
+                    messwert = queue.take();
+                } catch (InterruptedException ie) {
+                    break;
+                }
+                if (messwert == POISON_PILL) {
+                    break;
+                }
+                SwingUtilities.invokeLater(()-> onNeuMesswert(messwert));
+            }
+        });
+        consumerThread.start();
     }
 
-    private void onNeuMesswert(Messwert r) {
-
+    private void onNeuMesswert(Messwert messwert) {
+        modMesswerte.addRow(new Object[]{FMT.format(messwert.zeitstempel()), round(messwert.wert()), messwert.typ()});
     }
 
     private String format(LaufzeitStatistik s) {
